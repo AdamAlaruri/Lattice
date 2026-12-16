@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+dist/
+*.egg-info/
+.env
+
+# Never commit a library or papers
+*.db
+*.db-wal
+*.db-shm
+*.pdf
+LATTICE_CONTEXT.md
