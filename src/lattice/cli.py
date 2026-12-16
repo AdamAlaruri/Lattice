@@ -41,12 +41,18 @@ def command(group: typer.Typer, name: str, refresh: bool = False) -> Callable:
         def wrapper(*args, **kwargs):
             try:
                 fn(*args, **kwargs)
-                if refresh:
-                    with db.connect() as conn:
-                        exporter.write(conn)
             except db.LatticeError as exc:
                 typer.secho(f"Error: {exc}", fg="red", err=True)
                 raise typer.Exit(1)
+            if refresh:  # the change is already saved, so a failure here is only a warning
+                try:
+                    with db.connect() as conn:
+                        exporter.write(conn)
+                except db.LatticeError as exc:
+                    typer.secho(
+                        f"Warning: saved, but could not refresh the context file ({exc}). "
+                        "Run `lattice export` to retry.", fg="yellow", err=True,
+                    )
 
         return group.command(name)(wrapper)
 
@@ -89,6 +95,11 @@ def add(
         )
     if existing:
         typer.echo(f"Already in your library as P{existing}.")
+        with db.connect() as conn:
+            filled = db.fill_missing(conn, existing, record)
+        if filled:
+            labels = {"doi": "DOI", "pmid": "PMID", "pdf_hash": "PDF hash"}
+            typer.echo(f"Added to P{existing}: {', '.join(labels[f] for f in filled)}")
         if question:
             with db.connect() as conn:
                 for name in question:
@@ -209,7 +220,7 @@ def summarize(
     with db.connect() as conn:
         p = db.get_paper(conn, paper_id)
         cached = conn.execute("SELECT * FROM summaries WHERE paper_id = ?", (paper_id,)).fetchone()
-    if cached and not force:
+    if cached and not force and (pdf is None or cached["source"] == "full text"):
         typer.echo("Using the cached summary (pass --force to regenerate).")
         _print_summary(cached)
         return

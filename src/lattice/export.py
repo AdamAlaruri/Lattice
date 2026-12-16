@@ -105,8 +105,14 @@ def render(conn: sqlite3.Connection) -> str:
 
 def write(conn: sqlite3.Connection, path: Path | None = None) -> Path:
     path = path or default_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.is_dir():
+        raise db.LatticeError(f"Could not write {path}: it is a folder. Give a file name.")
+    text = render(conn)
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(render(conn), encoding="utf-8")
-    os.replace(tmp, path)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError as exc:
+        raise db.LatticeError(f"Could not write {path}: {exc}") from exc
     return path

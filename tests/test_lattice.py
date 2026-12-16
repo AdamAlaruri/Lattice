@@ -321,3 +321,96 @@ def test_skill_install(isolated):
     run("skill", "install", "--target", str(target))
     assert "LATTICE_CONTEXT.md" in (target / "lattice" / "SKILL.md").read_text(encoding="utf-8")
     assert "already exists" in run("skill", "install", "--target", str(target), ok=False)
+
+
+# --- regressions
+
+
+def test_pdf_flag_is_not_ignored_when_an_abstract_summary_is_cached(isolated, monkeypatch):
+    seed(doi="10.1038/s41586-021-03819-2")
+    sources = []
+
+    def fake(title, text, source, model=None):
+        sources.append(source)
+        return {**GOOD, "model": "claude-opus-5-5"}
+
+    monkeypatch.setattr(summarizer, "summarize", fake)
+    monkeypatch.setattr(metadata, "read_pdf_text", lambda p, max_pages=None: "full paper text")
+    pdf = isolated / "paper.pdf"
+    pdf.write_bytes(b"%PDF-1.4")
+    run("summarize", "1")
+    run("summarize", "1", "--pdf", str(pdf))
+    assert sources == ["Crossref abstract", "full text"]
+    assert "cached" in run("summarize", "1", "--pdf", str(pdf))
+
+
+def test_adding_pdf_of_an_existing_paper_records_its_hash(isolated, monkeypatch):
+    run("add", "10.1038/s41586-021-03819-2", "--yes")
+    pdf = isolated / "paper.pdf"
+    pdf.write_bytes(b"%PDF-1.4")
+    run("add", str(pdf), "--doi", "10.1038/s41586-021-03819-2", "--yes")
+    with db.connect() as conn:
+        assert db.get_paper(conn, 1)["pdf_hash"] == metadata.hash_file(pdf)
+
+
+def test_adding_by_pmid_fills_in_pmid_of_an_existing_doi_record():
+    seed(doi="10.1126/science.1225829")
+    run("add", "22745249", "--yes")
+    with db.connect() as conn:
+        assert db.get_paper(conn, 1)["pmid"] == "22745249"
+
+
+@pytest.mark.parametrize("call", [
+    lambda c: metadata.fetch_crossref("10.1234/x", c),
+    lambda c: metadata.pmid_for_doi("10.1234/x", c),
+])
+def test_non_json_response_is_friendly(call):
+    client = httpx.Client(transport=httpx.MockTransport(
+        lambda r: httpx.Response(200, text="<html>maintenance</html>")
+    ))
+    with pytest.raises(db.LatticeError):
+        call(client)
+
+
+def test_export_to_a_directory_is_friendly(isolated):
+    assert "Could not write" in run("export", "-o", str(isolated), ok=False)
+
+
+def test_failed_context_refresh_does_not_report_a_saved_change_as_failed(monkeypatch):
+    seed()
+
+    def locked(*a, **k):
+        raise PermissionError("file is in use")
+
+    monkeypatch.setattr(export.os, "replace", locked)
+    out = run("note", "1", "keep me")
+    assert "Note added" in out and "could not refresh" in out
+
+
+def test_corrupt_database_is_friendly():
+    db.home().mkdir(parents=True)
+    (db.home() / "lattice.db").write_bytes(b"this is not sqlite" * 200)
+    assert "database" in run("list", ok=False).lower()
+
+
+@pytest.mark.parametrize("text", [
+    "[https://doi.org/10.1038/s41586-021-03819-2]",
+    "{doi:10.1038/s41586-021-03819-2}",
+    "(see 10.1038/s41586-021-03819-2).",
+])
+def test_doi_from_pdf_drops_surrounding_punctuation(monkeypatch, text):
+    monkeypatch.setattr(metadata, "read_pdf_text", lambda p, max_pages=None: text)
+    assert metadata.doi_from_pdf(None) == "10.1038/s41586-021-03819-2"
+
+
+def test_percent_encoded_doi_url():
+    assert metadata.classify("https://doi.org/10.1038%2Fs41586-021-03819-2") == (
+        "doi", "10.1038/s41586-021-03819-2"
+    )
+
+
+@pytest.mark.parametrize("model,expected", [("claude-opus-5-5", True), ("claude-haiku-5-5", False)])
+def test_fallbacks_only_sent_to_models_that_support_them(model, expected):
+    calls = []
+    summarizer.summarize("T", "a", "s", client=fake_client(GOOD, calls=calls), model=model)
+    assert ("fallbacks" in calls[0]) is expected

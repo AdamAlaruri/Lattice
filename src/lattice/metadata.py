@@ -8,7 +8,7 @@ import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 import httpx
 
@@ -27,7 +27,7 @@ def make_client() -> httpx.Client:
 
 
 def normalize_doi(value: str) -> str:
-    value = value.strip()
+    value = unquote(value.strip())
     value = re.sub(r"^(https?://(dx\.)?doi\.org/|doi:\s*)", "", value, flags=re.I)
     return value.rstrip(".,;").lower()
 
@@ -69,9 +69,16 @@ def _get(client: httpx.Client, url: str, service: str, **kwargs: Any) -> httpx.R
     return response
 
 
+def _json(response: httpx.Response, service: str) -> Any:
+    try:
+        return response.json()
+    except ValueError as exc:
+        raise LatticeError(f"{service} returned an unreadable response. Try again shortly.") from exc
+
+
 def fetch_crossref(doi: str, client: httpx.Client) -> dict[str, Any]:
     response = _get(client, CROSSREF + quote(doi, safe="/"), "Crossref")
-    msg = response.json()["message"]
+    msg = _json(response, "Crossref")["message"]
     title = _clean(" ".join(msg.get("title") or []))
     if not title:
         raise LatticeError(f"Crossref's record for {doi} has no title.")
@@ -146,7 +153,7 @@ def pmid_for_doi(doi: str, client: httpx.Client) -> str | None:
         "PubMed",
         params={"db": "pubmed", "term": f'"{doi}"[AID]', "retmode": "json"},
     )
-    ids = response.json().get("esearchresult", {}).get("idlist", [])
+    ids = _json(response, "PubMed").get("esearchresult", {}).get("idlist", [])
     return ids[0] if len(ids) == 1 else None
 
 
@@ -171,8 +178,9 @@ def doi_from_pdf(path: Path) -> str | None:
     if not match:
         return None
     doi = match.group().rstrip(".,;")
-    while doi.endswith(")") and doi.count("(") < doi.count(")"):
-        doi = doi[:-1]
+    pairs = {")": "(", "]": "[", "}": "{"}
+    while doi[-1] in pairs and doi.count(pairs[doi[-1]]) < doi.count(doi[-1]):
+        doi = doi[:-1].rstrip(".,;")
     return normalize_doi(doi)
 
 

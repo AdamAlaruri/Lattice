@@ -87,15 +87,20 @@ def now() -> str:
 @contextmanager
 def connect() -> Iterator[sqlite3.Connection]:
     home().mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(home() / "lattice.db")
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON")
-    conn.executescript(SCHEMA)
+    path = home() / "lattice.db"
+    conn = None
     try:
+        conn = sqlite3.connect(path)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.executescript(SCHEMA)
         with conn:
             yield conn
+    except sqlite3.DatabaseError as exc:
+        raise LatticeError(f"Problem with the database at {path}: {exc}") from exc
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()
 
 
 def get_paper(conn: sqlite3.Connection, paper_id: int) -> sqlite3.Row:
@@ -116,6 +121,18 @@ def find_duplicate(conn: sqlite3.Connection, **keys: Any) -> int | None:
             if row:
                 return row["id"]
     return None
+
+
+def fill_missing(conn: sqlite3.Connection, paper_id: int, record: dict[str, Any]) -> list[str]:
+    """Add identifiers the stored paper lacks, skipping any that belong to another paper."""
+    paper = get_paper(conn, paper_id)
+    filled = []
+    for column in ("doi", "pmid", "pdf_hash"):
+        value = record.get(column)
+        if value and not paper[column] and find_duplicate(conn, **{column: value}) is None:
+            conn.execute(f"UPDATE papers SET {column} = ? WHERE id = ?", (value, paper_id))
+            filled.append(column)
+    return filled
 
 
 def insert_paper(conn: sqlite3.Connection, record: dict[str, Any], state: str = "unread") -> int:

@@ -9,6 +9,10 @@ from typing import Any
 from .db import LatticeError
 
 DEFAULT_MODEL = "claude-opus-5-5"
+# Models that accept server-side refusal fallbacks. Others get a plain request.
+FALLBACK_MODELS = {
+    "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5", "claude-fable-5-2", "claude-fable-5-1",
+}
 FIELDS = ("claim", "method", "sample", "limitation")
 
 SCHEMA = {
@@ -44,13 +48,15 @@ def summarize(
     import anthropic  # deferred: importing the SDK is slow and only this command needs it
 
     model = model or os.environ.get("LATTICE_MODEL") or DEFAULT_MODEL
+    extra: dict[str, Any] = {}
+    if model in FALLBACK_MODELS:
+        extra = {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"}
     try:
         client = client or anthropic.Anthropic()
         response = client.beta.messages.create(
             model=model,
             max_tokens=16000,
-            betas=["server-side-fallback-2026-07-01"],
-            fallbacks="default",
+            **extra,
             system=SYSTEM,
             output_config={"format": {"type": "json_schema", "schema": SCHEMA}},
             messages=[
